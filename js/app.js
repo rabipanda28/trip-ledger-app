@@ -1,0 +1,415 @@
+import { parseItinerary, addDays } from './parser.js';
+import { CATEGORIES, toPaise, formatINR, total, totalsBy, settle, toCSV } from './money.js';
+
+const STORE = 'trip-ledger-v1';
+const $ = (sel, root = document) => root.querySelector(sel);
+
+// Text only ever reaches the page through textContent, so file contents cannot inject markup.
+function h(tag, attrs = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v === false || v == null) continue;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'value') el.value = v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  el.append(...children.flat(Infinity).filter((c) => c !== false && c != null));
+  return el;
+}
+
+function load() {
+  try {
+    const data = JSON.parse(localStorage.getItem(STORE));
+    if (data && Array.isArray(data.trips)) return data;
+  } catch { /* fall through to empty */ }
+  return { trips: [], currentId: null };
+}
+
+const state = load();
+let tab = 'plan';
+let openDay = null;
+
+function save() {
+  try {
+    localStorage.setItem(STORE, JSON.stringify(state));
+  } catch {
+    alert('Could not save on this device. Export a backup from the Trip tab.');
+  }
+}
+
+const trip = () => state.trips.find((t) => t.id === state.currentId) || null;
+const uid = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+
+function todayISO() {
+  const d = new Date();
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+}
+
+function niceDate(iso, opts = { weekday: 'short', day: 'numeric', month: 'short' }) {
+  if (!iso) return '';
+  return new Intl.DateTimeFormat('en-GB', { ...opts, timeZone: 'UTC' }).format(new Date(`${iso}T00:00:00Z`));
+}
+
+/* ---------- import ---------- */
+
+async function importItinerary(file) {
+  if (!file) return;
+  if (file.size > 1_000_000) return alert('That file is over 1 MB. Choose the itinerary Markdown file.');
+  const markdown = await file.text();
+  const parsed = parseItinerary(markdown, { fileName: file.name });
+  if (!markdown.trim()) return alert('That file is empty.');
+  reviewTrip(parsed, markdown);
+}
+
+function reviewTrip(parsed, markdown) {
+  const name = h('input', { id: 'f-name', value: parsed.title, required: true });
+  const start = h('input', { id: 'f-start', type: 'date', value: parsed.startDate || todayISO(), required: true });
+  const end = h('input', { id: 'f-end', type: 'date', value: parsed.endDate || parsed.startDate || todayISO(), required: true });
+  const people = h('input', { id: 'f-people', placeholder: 'Me, Asha, Ravi', autocapitalize: 'words' });
+  const budget = h('input', { id: 'f-budget', inputmode: 'decimal', placeholder: 'Optional' });
+
+  openSheet('New trip', [
+    h('p', { class: 'muted' }, `Found ${parsed.days.length} days and ${parsed.checklist.length} checklist items.`),
+    parsed.days.length === 0 && h('p', { class: 'warn' }, 'No dated headings or table rows were found. You can still track expenses, and the full file is under Plan.'),
+    field('Trip name', name),
+    h('div', { class: 'pair' }, field('Starts', start), field('Ends', end)),
+    field('Travellers, separated by commas', people),
+    field('Budget (₹)', budget),
+    parsed.stayEstimate > 0 && h('p', { class: 'muted' }, `Stay prices in the file add up to about ${formatINR(parsed.stayEstimate * 100)}.`),
+  ], 'Create trip', () => {
+    if (end.value < start.value) return 'The end date is before the start date.';
+    const travellers = [...new Set(people.value.split(',').map((p) => p.trim()).filter(Boolean))];
+    if (budget.value.trim() && !toPaise(budget.value)) return 'Enter the budget as a number, or leave it empty.';
+    const days = parsed.days.map((d) => ({ ...d, date: d.date || addDays(start.value, (d.number || 1) - 1) }));
+    const created = {
+      id: uid(), name: name.value.trim() || parsed.title,
+      startDate: start.value, endDate: end.value,
+      travellers: travellers.length ? travellers : ['Me'],
+      budget: toPaise(budget.value) || 0,
+      stayEstimate: parsed.stayEstimate, days, markdown,
+      checklist: parsed.checklist.map((c) => ({ ...c, id: uid() })),
+      expenses: [],
+    };
+    state.trips.push(created);
+    state.currentId = created.id;
+    tab = 'plan';
+    openDay = null;
+    save();
+    navigator.storage?.persist?.();
+  });
+}
+
+function filePicker(label, accept, onFile, cls = 'button') {
+  const input = h('input', {
+    type: 'file', accept, class: 'visually-hidden',
+    onchange: (e) => { const [f] = e.target.files; e.target.value = ''; onFile(f); },
+  });
+  return h('label', { class: cls }, label, input);
+}
+
+const mdPicker = (label, cls) => filePicker(label, '.md,.markdown,.txt,text/markdown,text/plain', importItinerary, cls);
+
+/* ---------- sheet (modal form) ---------- */
+
+function field(label, control) {
+  return h('label', { class: 'field' }, h('span', {}, label), control);
+}
+
+function openSheet(title, body, submitLabel, onSubmit, extra) {
+  const sheet = $('#sheet');
+  const error = h('p', { class: 'error', role: 'alert' });
+  sheet.replaceChildren(h('form', {
+    novalidate: true,
+    onsubmit: (e) => {
+      e.preventDefault();
+      const problem = onSubmit();
+      if (problem) { error.textContent = problem; return; }
+      sheet.close();
+      render();
+    },
+  },
+    h('div', { class: 'sheet-head' },
+      h('button', { type: 'button', class: 'link', onclick: () => sheet.close() }, 'Cancel'),
+      h('h2', {}, title),
+      h('button', { type: 'submit', class: 'link strong' }, submitLabel)),
+    error, body, extra));
+  sheet.showModal();
+}
+
+/* ---------- expenses ---------- */
+
+function expenseSheet(existing, presetDate) {
+  const t = trip();
+  const today = todayISO();
+  const amount = h('input', { inputmode: 'decimal', class: 'amount-input', placeholder: '0', value: existing ? String(existing.amount / 100) : '' });
+  const category = h('select', {}, CATEGORIES.map((c) => h('option', { value: c }, c)));
+  category.value = existing?.category || 'Food';
+  const note = h('input', { placeholder: 'What was it for?', value: existing?.note || '' });
+  const date = h('input', { type: 'date', value: existing?.date || presetDate || today });
+  const paidBy = h('select', {}, t.travellers.map((p) => h('option', { value: p }, p)));
+  paidBy.value = existing?.paidBy || t.lastPayer || t.travellers[0];
+  const boxes = t.travellers.map((p) => h('input', { type: 'checkbox', value: p, checked: existing ? existing.split.includes(p) : true }));
+
+  openSheet(existing ? 'Edit expense' : 'Add expense', [
+    field('Amount (₹)', amount),
+    field('Category', category),
+    field('Note', note),
+    field('Date', date),
+    t.travellers.length > 1 && [
+      field('Paid by', paidBy),
+      h('fieldset', {}, h('legend', {}, 'Split between'),
+        boxes.map((box, i) => h('label', { class: 'check' }, box, t.travellers[i]))),
+    ],
+  ], 'Save', () => {
+    const paise = toPaise(amount.value);
+    if (!paise) return 'Enter an amount above zero.';
+    if (!date.value) return 'Choose a date.';
+    const split = boxes.filter((b) => b.checked).map((b) => b.value);
+    if (!split.length) return 'Pick at least one person to split between.';
+    const expense = {
+      id: existing?.id || uid(), amount: paise, category: category.value,
+      note: note.value.trim(), date: date.value, paidBy: paidBy.value, split,
+    };
+    if (existing) t.expenses[t.expenses.findIndex((e) => e.id === existing.id)] = expense;
+    else t.expenses.push(expense);
+    t.lastPayer = paidBy.value;
+    save();
+  }, existing && h('button', {
+    type: 'button', class: 'button danger',
+    onclick: () => {
+      if (!confirm('Delete this expense?')) return;
+      t.expenses = t.expenses.filter((e) => e.id !== existing.id);
+      save();
+      $('#sheet').close();
+      render();
+    },
+  }, 'Delete expense'));
+  if (!existing) amount.focus();
+}
+
+function expenseRow(e) {
+  const t = trip();
+  return h('li', {}, h('button', { class: 'row', onclick: () => expenseSheet(e) },
+    h('span', {},
+      h('strong', {}, e.note || e.category),
+      h('small', {}, [e.note ? e.category : null, t.travellers.length > 1 ? `${e.paidBy} paid` : null].filter(Boolean).join(' · '))),
+    h('span', { class: 'money' }, formatINR(e.amount))));
+}
+
+/* ---------- views ---------- */
+
+function planView(t) {
+  const today = todayISO();
+  if (openDay === null) openDay = t.days.find((d) => d.date === today)?.date || t.days[0]?.date || '';
+  return [
+    t.days.map((day) => {
+      const spent = total(t.expenses.filter((e) => e.date === day.date));
+      const details = h('details', { class: `card day${day.date === today ? ' today' : ''}`, open: day.date === openDay },
+        h('summary', {},
+          h('span', { class: 'date' }, niceDate(day.date), day.date === today && h('em', {}, 'Today')),
+          h('strong', {}, day.title || (day.number ? `Day ${day.number}` : 'Plans')),
+          spent > 0 && h('small', {}, `Spent ${formatINR(spent)}`)),
+        h('dl', {}, day.details.filter((d) => d.text !== day.title).map((d) =>h('div', {}, d.label && h('dt', {}, d.label), h('dd', {}, d.text)))),
+        h('button', { class: 'button secondary', onclick: () => expenseSheet(null, day.date) }, 'Add expense for this day'));
+      details.addEventListener('toggle', () => { if (details.open) openDay = day.date; });
+      return details;
+    }),
+    !t.days.length && h('p', { class: 'muted' }, 'No days were recognised in this file.'),
+    h('details', { class: 'card' }, h('summary', {}, h('strong', {}, 'Full itinerary file')), h('pre', {}, t.markdown)),
+  ];
+}
+
+function expensesView(t) {
+  const dates = [...new Set(t.expenses.map((e) => e.date))].sort().reverse();
+  return [
+    h('button', { class: 'button', onclick: () => expenseSheet() }, 'Add expense'),
+    !t.expenses.length && h('p', { class: 'muted center' }, 'Nothing spent yet.'),
+    dates.map((date) => {
+      const list = t.expenses.filter((e) => e.date === date).reverse();
+      return h('section', {},
+        h('h3', {}, h('span', {}, niceDate(date)), h('span', {}, formatINR(total(list)))),
+        h('ul', { class: 'card list' }, list.map(expenseRow)));
+    }),
+  ];
+}
+
+function bar(label, amount, max) {
+  return h('li', {},
+    h('div', { class: 'bar-label' }, h('span', {}, label), h('span', { class: 'money' }, formatINR(amount))),
+    h('progress', { max, value: amount, 'aria-label': label }));
+}
+
+function summaryView(t) {
+  const spent = total(t.expenses);
+  const left = t.budget - spent;
+  const byCategory = totalsBy(t.expenses, 'category').sort((a, b) => b[1] - a[1]);
+  const byDay = totalsBy(t.expenses, 'date').sort((a, b) => a[0].localeCompare(b[0]));
+  const { balance, transfers } = settle(t.expenses, t.travellers);
+  return [
+    h('div', { class: 'card hero' },
+      h('small', {}, 'Spent so far'),
+      h('div', { class: 'big' }, formatINR(spent)),
+      t.budget > 0 && [
+        h('progress', { max: t.budget, value: Math.min(spent, t.budget), class: left < 0 ? 'over' : '', 'aria-label': 'Budget used' }),
+        h('p', { class: left < 0 ? 'error' : 'muted' }, left < 0 ? `${formatINR(-left)} over budget` : `${formatINR(left)} left of ${formatINR(t.budget)}`),
+      ],
+      t.stayEstimate > 0 && h('p', { class: 'muted' }, `Stay estimate from itinerary: ${formatINR(t.stayEstimate * 100)}`)),
+    byCategory.length > 0 && h('section', {}, h('h3', {}, 'By category'),
+      h('ul', { class: 'card bars' }, byCategory.map(([c, a]) => bar(c, a, byCategory[0][1])))),
+    byDay.length > 0 && h('section', {}, h('h3', {}, 'By day'),
+      h('ul', { class: 'card bars' }, byDay.map(([d, a]) => bar(niceDate(d), a, Math.max(...byDay.map((x) => x[1])))))),
+    t.travellers.length > 1 && spent > 0 && h('section', {}, h('h3', {}, 'Settle up'),
+      h('ul', { class: 'card list' },
+        transfers.length
+          ? transfers.map((x) => h('li', { class: 'row' }, h('span', {}, `${x.from} pays ${x.to}`), h('span', { class: 'money' }, formatINR(x.amount))))
+          : h('li', { class: 'row' }, 'Everyone is square.')),
+      h('ul', { class: 'card list' }, [...balance].map(([p, v]) => h('li', { class: 'row' },
+        h('span', {}, p),
+        h('small', {}, v === 0 ? 'square' : v > 0 ? `is owed ${formatINR(v)}` : `owes ${formatINR(-v)}`))))),
+  ];
+}
+
+function checklistView(t) {
+  const input = h('input', { placeholder: 'Add an item', 'aria-label': 'New checklist item' });
+  return [
+    h('form', {
+      class: 'add-row',
+      onsubmit: (e) => {
+        e.preventDefault();
+        if (!input.value.trim()) return;
+        t.checklist.push({ id: uid(), text: input.value.trim(), done: false });
+        save();
+        render();
+      },
+    }, input, h('button', { class: 'button' }, 'Add')),
+    t.checklist.length > 0 && h('ul', { class: 'card list' }, t.checklist.map((item) => h('li', { class: 'row' },
+      h('label', { class: `check${item.done ? ' done' : ''}` },
+        h('input', { type: 'checkbox', checked: item.done, onchange: (e) => { item.done = e.target.checked; save(); render(); } }),
+        h('span', {}, item.text)),
+      h('button', {
+        class: 'link', 'aria-label': `Remove ${item.text}`,
+        onclick: () => { t.checklist = t.checklist.filter((c) => c.id !== item.id); save(); render(); },
+      }, '✕')))),
+  ];
+}
+
+/* ---------- trip settings, backup ---------- */
+
+async function share(name, text, type) {
+  const file = new File([text], name, { type });
+  if (navigator.canShare?.({ files: [file] })) {
+    try { await navigator.share({ files: [file] }); return; } catch (err) { if (err.name === 'AbortError') return; }
+  }
+  const url = URL.createObjectURL(file);
+  h('a', { href: url, download: name }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+function validTrip(t) {
+  return t && typeof t.id === 'string' && typeof t.name === 'string'
+    && ['days', 'checklist', 'expenses', 'travellers'].every((k) => Array.isArray(t[k]))
+    && t.expenses.every((e) => Number.isInteger(e.amount) && typeof e.date === 'string' && Array.isArray(e.split));
+}
+
+async function restore(file) {
+  if (!file) return;
+  let trips;
+  try { trips = JSON.parse(await file.text()).trips; } catch { /* reported below */ }
+  if (!Array.isArray(trips) || !trips.every(validTrip)) return alert('That is not a Trip Ledger backup.');
+  const clashes = trips.filter((t) => state.trips.some((x) => x.id === t.id)).length;
+  if (clashes && !confirm(`Replace ${clashes} trip(s) on this phone with the backup copy?`)) return;
+  for (const t of trips) {
+    const at = state.trips.findIndex((x) => x.id === t.id);
+    if (at >= 0) state.trips[at] = t;
+    else state.trips.push(t);
+  }
+  state.currentId = trips[0]?.id || state.currentId;
+  openDay = null;
+  save();
+  render();
+}
+
+function tripView(t) {
+  const name = h('input', { value: t.name });
+  const people = h('input', { value: t.travellers.join(', ') });
+  const budget = h('input', { inputmode: 'decimal', value: t.budget ? String(t.budget / 100) : '' });
+  const message = h('p', { role: 'status', class: 'muted' });
+  return [
+    h('form', {
+      class: 'card pad',
+      onsubmit: (e) => {
+        e.preventDefault();
+        const next = [...new Set(people.value.split(',').map((p) => p.trim()).filter(Boolean))];
+        const used = new Set(t.expenses.flatMap((x) => [x.paidBy, ...x.split]));
+        const missing = [...used].filter((p) => !next.includes(p));
+        if (!next.length) { message.textContent = 'Keep at least one traveller.'; return; }
+        if (missing.length) { message.textContent = `${missing.join(', ')} still has expenses, so cannot be removed or renamed.`; return; }
+        if (budget.value.trim() && !toPaise(budget.value)) { message.textContent = 'Enter the budget as a number.'; return; }
+        t.name = name.value.trim() || t.name;
+        t.travellers = next;
+        t.budget = toPaise(budget.value) || 0;
+        save();
+        render();
+      },
+    }, field('Trip name', name), field('Travellers, separated by commas', people), field('Budget (₹)', budget), message,
+    h('button', { class: 'button' }, 'Save changes')),
+
+    state.trips.length > 1 && h('section', {}, h('h3', {}, 'Your trips'),
+      h('ul', { class: 'card list' }, state.trips.map((x) => h('li', {}, h('button', {
+        class: 'row', 'aria-current': x.id === t.id ? 'true' : false,
+        onclick: () => { state.currentId = x.id; openDay = null; tab = 'plan'; save(); render(); },
+      }, h('span', {}, x.name), h('small', {}, x.id === t.id ? 'Open' : niceDate(x.startDate))))))),
+
+    mdPicker('Import another itinerary', 'button secondary'),
+    h('button', { class: 'button secondary', onclick: () => share('expenses.csv', toCSV(t.expenses), 'text/csv') }, 'Export expenses (CSV)'),
+    h('button', { class: 'button secondary', onclick: () => share('trip-ledger-backup.json', JSON.stringify({ trips: state.trips }), 'application/json') }, 'Back up all trips'),
+    filePicker('Restore a backup', '.json,application/json', restore, 'button secondary'),
+    h('button', {
+      class: 'button danger',
+      onclick: () => {
+        if (!confirm(`Delete "${t.name}" and its ${t.expenses.length} expenses? This cannot be undone.`)) return;
+        state.trips = state.trips.filter((x) => x.id !== t.id);
+        state.currentId = state.trips[0]?.id || null;
+        openDay = null;
+        tab = 'plan';
+        save();
+        render();
+      },
+    }, 'Delete this trip'),
+  ];
+}
+
+const TABS = [
+  ['plan', 'Plan', planView],
+  ['expenses', 'Expenses', expensesView],
+  ['summary', 'Summary', summaryView],
+  ['checklist', 'Checklist', checklistView],
+  ['trip', 'Trip', tripView],
+];
+
+function render() {
+  const t = trip();
+  const nav = $('#tabs');
+  nav.hidden = !t;
+  if (!t) {
+    $('#header').replaceChildren();
+    $('#main').replaceChildren(h('div', { class: 'empty' },
+      h('h1', {}, 'Trip Ledger'),
+      h('p', {}, 'Choose your itinerary Markdown file to create a trip. Everything stays on this phone.'),
+      mdPicker('Import itinerary', 'button'),
+      filePicker('Restore a backup', '.json,application/json', restore, 'button secondary')));
+    return;
+  }
+  const [, label, view] = TABS.find(([id]) => id === tab);
+  $('#header').replaceChildren(
+    h('h1', {}, t.name),
+    h('p', {}, `${niceDate(t.startDate, { day: 'numeric', month: 'short' })} – ${niceDate(t.endDate, { day: 'numeric', month: 'short', year: 'numeric' })} · ${formatINR(total(t.expenses))} spent`));
+  $('#main').replaceChildren(h('h2', { class: 'visually-hidden' }, label), ...[view(t)].flat(Infinity).filter(Boolean));
+  nav.replaceChildren(...TABS.map(([id, text]) => h('button', {
+    'aria-current': id === tab ? 'page' : false,
+    onclick: () => { tab = id; render(); window.scrollTo(0, 0); },
+  }, text)));
+}
+
+render();
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
