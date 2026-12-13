@@ -2,6 +2,7 @@ import { parseItinerary, addDays } from './parser.js';
 import { CATEGORIES, toPaise, formatINR, total, totalsBy, settle, toCSV } from './money.js';
 import { parseRepo, listMarkdown, readMarkdown } from './github.js';
 import { findTrips, combineTrip, updateTrip } from './trip.js';
+import { CATEGORY_ICONS, dayIcon, detailIcon, dietChip, bookingChip, countdown } from './flair.js';
 
 const STORE = 'trip-ledger-v1';
 // Kept apart from trip data so the token never ends up in a backup.
@@ -248,7 +249,7 @@ function expenseSheet(existing, presetDate) {
   const t = trip();
   const today = todayISO();
   const amount = h('input', { inputmode: 'decimal', class: 'amount-input', placeholder: '0', value: existing ? String(existing.amount / 100) : '' });
-  const category = h('select', {}, CATEGORIES.map((c) => h('option', { value: c }, c)));
+  const category = h('select', {}, CATEGORIES.map((c) => h('option', { value: c }, `${CATEGORY_ICONS[c]} ${c}`)));
   category.value = existing?.category || 'Food';
   const note = h('input', { placeholder: 'What was it for?', value: existing?.note || '' });
   const date = h('input', { type: 'date', value: existing?.date || presetDate || today });
@@ -296,7 +297,8 @@ function expenseSheet(existing, presetDate) {
 function expenseRow(e) {
   const t = trip();
   return h('li', {}, h('button', { class: 'row', onclick: () => expenseSheet(e) },
-    h('span', {},
+    h('span', { class: 'badge small', 'aria-hidden': 'true' }, CATEGORY_ICONS[e.category] || '✨'),
+    h('span', { class: 'grow' },
       h('strong', {}, e.note || e.category),
       h('small', {}, [e.note ? e.category : null, t.travellers.length > 1 ? `${e.paidBy} paid` : null].filter(Boolean).join(' · '))),
     h('span', { class: 'money' }, formatINR(e.amount))));
@@ -304,33 +306,46 @@ function expenseRow(e) {
 
 /* ---------- views ---------- */
 
+const chip = ({ text, tone }) => h('span', { class: `chip ${tone}` }, text);
+
 function planView(t) {
   const today = todayISO();
   if (openDay === null) openDay = t.days.find((d) => d.date === today)?.date || t.days[0]?.date || '';
   return [
-    t.days.map((day) => {
+    t.days.map((day, index) => {
       const spent = total(t.expenses.filter((e) => e.date === day.date));
-      const details = h('details', { class: `card day${day.date === today ? ' today' : ''}`, open: day.date === openDay },
+      const shown = day.details.filter((d) => d.text !== day.title);
+      const diet = shown.map((d) => dietChip(d.text)).find(Boolean);
+      const details = h('details', { class: `card day tone${index % 4}${day.date === today ? ' today' : ''}`, open: day.date === openDay },
         h('summary', {},
-          h('span', { class: 'date' }, niceDate(day.date), day.date === today && h('em', {}, 'Today')),
-          h('strong', {}, day.title || (day.number ? `Day ${day.number}` : 'Plans')),
-          spent > 0 && h('small', {}, `Spent ${formatINR(spent)}`)),
-        h('dl', {}, day.details.filter((d) => d.text !== day.title).map((d) =>h('div', {}, d.label && h('dt', {}, d.label), h('dd', {}, d.text)))),
-        h('button', { class: 'button secondary', onclick: () => expenseSheet(null, day.date) }, 'Add expense for this day'));
+          h('span', { class: 'badge', 'aria-hidden': 'true' }, dayIcon(day.title)),
+          h('span', { class: 'day-text' },
+            h('span', { class: 'date' }, `Day ${index + 1} · ${niceDate(day.date)}`, day.date === today && h('em', {}, 'Today')),
+            h('strong', {}, day.title || 'Plans'),
+            (diet || spent > 0) && h('span', { class: 'chips' },
+              diet && chip(diet),
+              spent > 0 && chip({ text: `💸 ${formatINR(spent)}`, tone: 'plain' })))),
+        h('dl', {}, shown.filter((d) => !dietChip(d.text)).map((d) => {
+          const booking = bookingChip(d.text);
+          return h('div', {},
+            h('span', { class: 'detail-icon', 'aria-hidden': 'true' }, detailIcon(d.label)),
+            h('span', {}, d.label && h('dt', {}, d.label, booking && chip(booking)), h('dd', {}, d.text)));
+        })),
+        h('button', { class: 'button secondary', onclick: () => expenseSheet(null, day.date) }, '＋ Add expense for this day'));
       details.addEventListener('toggle', () => { if (details.open) openDay = day.date; });
       return details;
     }),
     !t.days.length && h('p', { class: 'muted' }, 'No days were recognised in this file.'),
     (t.docs || [{ name: 'Full itinerary file', text: t.markdown }]).map((doc) =>
-      h('details', { class: 'card' }, h('summary', {}, h('strong', {}, doc.name)), h('pre', {}, doc.text))),
+      h('details', { class: 'card' }, h('summary', {}, h('strong', {}, `📄 ${doc.name}`)), h('pre', {}, doc.text))),
   ];
 }
 
 function expensesView(t) {
   const dates = [...new Set(t.expenses.map((e) => e.date))].sort().reverse();
   return [
-    h('button', { class: 'button', onclick: () => expenseSheet() }, 'Add expense'),
-    !t.expenses.length && h('p', { class: 'muted center' }, 'Nothing spent yet.'),
+    h('button', { class: 'button', onclick: () => expenseSheet() }, '＋ Add expense'),
+    !t.expenses.length && h('div', { class: 'nothing' }, h('span', { 'aria-hidden': 'true' }, '🧾'), h('p', {}, 'Nothing spent yet.'), h('p', { class: 'muted' }, 'Your first chai goes here.')),
     dates.map((date) => {
       const list = t.expenses.filter((e) => e.date === date).reverse();
       return h('section', {},
@@ -340,9 +355,9 @@ function expensesView(t) {
   ];
 }
 
-function bar(label, amount, max) {
+function bar(label, amount, max, icon) {
   return h('li', {},
-    h('div', { class: 'bar-label' }, h('span', {}, label), h('span', { class: 'money' }, formatINR(amount))),
+    h('div', { class: 'bar-label' }, h('span', {}, icon && h('span', { 'aria-hidden': 'true' }, `${icon} `), label), h('span', { class: 'money' }, formatINR(amount))),
     h('progress', { max, value: amount, 'aria-label': label }));
 }
 
@@ -362,7 +377,7 @@ function summaryView(t) {
       ],
       t.stayEstimate > 0 && h('p', { class: 'muted' }, `Stay estimate from itinerary: ${formatINR(t.stayEstimate * 100)}`)),
     byCategory.length > 0 && h('section', {}, h('h3', {}, 'By category'),
-      h('ul', { class: 'card bars' }, byCategory.map(([c, a]) => bar(c, a, byCategory[0][1])))),
+      h('ul', { class: 'card bars' }, byCategory.map(([c, a]) => bar(c, a, byCategory[0][1], CATEGORY_ICONS[c])))),
     byDay.length > 0 && h('section', {}, h('h3', {}, 'By day'),
       h('ul', { class: 'card bars' }, byDay.map(([d, a]) => bar(niceDate(d), a, Math.max(...byDay.map((x) => x[1])))))),
     t.travellers.length > 1 && spent > 0 && h('section', {}, h('h3', {}, 'Settle up'),
@@ -488,11 +503,11 @@ function tripView(t) {
 }
 
 const TABS = [
-  ['plan', 'Plan', planView],
-  ['expenses', 'Expenses', expensesView],
-  ['summary', 'Summary', summaryView],
-  ['checklist', 'Checklist', checklistView],
-  ['trip', 'Trip', tripView],
+  ['plan', 'Plan', planView, '🗺️'],
+  ['expenses', 'Expenses', expensesView, '💸'],
+  ['summary', 'Summary', summaryView, '📊'],
+  ['checklist', 'Checklist', checklistView, '✅'],
+  ['trip', 'Trip', tripView, '🧳'],
 ];
 
 function render() {
@@ -502,7 +517,9 @@ function render() {
   if (!t) {
     $('#header').replaceChildren();
     $('#main').replaceChildren(h('div', { class: 'empty' },
+      h('div', { class: 'postcard', 'aria-hidden': 'true' }, h('span', { class: 'sun' }), h('span', { class: 'ride' }, '🚗')),
       h('h1', {}, 'Trip Ledger'),
+      h('p', { class: 'tagline' }, 'Pack light. Track everything.'),
       h('p', {}, 'Choose your itinerary Markdown file to create a trip. Everything stays on this phone.'),
       mdPicker('Import itinerary', 'button'),
       h('button', { class: 'button secondary', onclick: githubSheet }, 'Import from GitHub'),
@@ -511,13 +528,18 @@ function render() {
   }
   const [, label, view] = TABS.find(([id]) => id === tab);
   $('#header').replaceChildren(
-    h('h1', {}, t.name),
-    h('p', {}, `${niceDate(t.startDate, { day: 'numeric', month: 'short' })} – ${niceDate(t.endDate, { day: 'numeric', month: 'short', year: 'numeric' })} · ${formatINR(total(t.expenses))} spent`));
+    h('div', { class: 'banner' },
+      h('span', { class: 'sun', 'aria-hidden': 'true' }),
+      h('h1', {}, t.name),
+      h('p', {}, `${niceDate(t.startDate, { day: 'numeric', month: 'short' })} – ${niceDate(t.endDate, { day: 'numeric', month: 'short', year: 'numeric' })}`),
+      h('div', { class: 'chips' },
+        chip({ text: countdown(todayISO(), t.startDate, t.endDate), tone: 'glass' }),
+        chip({ text: `💸 ${formatINR(total(t.expenses))} spent`, tone: 'glass' }))));
   $('#main').replaceChildren(h('h2', { class: 'visually-hidden' }, label), ...[view(t)].flat(Infinity).filter(Boolean));
-  nav.replaceChildren(...TABS.map(([id, text]) => h('button', {
+  nav.replaceChildren(...TABS.map(([id, text, , icon]) => h('button', {
     'aria-current': id === tab ? 'page' : false,
     onclick: () => { tab = id; render(); window.scrollTo(0, 0); },
-  }, text)));
+  }, h('span', { class: 'tab-icon', 'aria-hidden': 'true' }, icon), text)));
 }
 
 render();

@@ -1,6 +1,6 @@
 // Keeps the app working with no signal. Network first, so updates arrive when online.
-const CACHE = 'trip-ledger-6';
-const FILES = ['./', 'index.html', 'styles.css', 'manifest.webmanifest', 'js/app.js', 'js/parser.js', 'js/money.js', 'js/github.js', 'js/trip.js',
+const CACHE = 'trip-ledger-7';
+const FILES = ['./', 'index.html', 'styles.css', 'manifest.webmanifest', 'js/app.js', 'js/parser.js', 'js/money.js', 'js/github.js', 'js/trip.js', 'js/flair.js',
   'icons/icon-180.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', (e) => {
