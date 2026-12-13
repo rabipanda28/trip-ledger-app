@@ -139,7 +139,8 @@ export function parseItinerary(markdown, { fileName = 'Trip', today = new Date()
 
       const dates = findDates(text);
       const num = text.match(/^day\s*(\d+)\b/i);
-      const isRange = level === 1 || findRange(text);
+      // "Variant: if the 24 Dec safari..." mentions a date but is not that day's plan.
+      const isRange = level === 1 || findRange(text) || /^(variant|alternative|option|plan b|if)\b/i.test(text);
       if (!isRange && (dates.length || num)) {
         const n = num ? +num[1] : null;
         let date = dates.length ? toIso(dates[0]) : null;
@@ -154,6 +155,12 @@ export function parseItinerary(markdown, { fileName = 'Trip', today = new Date()
           .replace(/\(\s*\)/g, '')
           .replace(/^[\s:,.|–—-]+|[\s:,.|–—-]+$/g, '')
           .trim();
+        // "(pure veg): Pune to Ahmedabad" is a note about the day followed by its title.
+        const note = rest.match(/^\(([^)]*)\)\s*[:–—-]?\s*(.*)$/);
+        if (note) {
+          addDetail(current, '', note[1]);
+          rest = note[2];
+        }
         if (rest) current.title = rest;
       } else if (current && level > currentLevel) {
         currentLabel = text;

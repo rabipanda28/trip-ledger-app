@@ -1,5 +1,5 @@
 // Keeps the app working with no signal. Network first, so updates arrive when online.
-const CACHE = 'trip-ledger-2';
+const CACHE = 'trip-ledger-3';
 const FILES = ['./', 'index.html', 'styles.css', 'manifest.webmanifest', 'js/app.js', 'js/parser.js', 'js/money.js', 'js/github.js',
   'icons/icon-180.png', 'icons/icon-512.png'];
 
