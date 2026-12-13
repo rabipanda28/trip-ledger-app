@@ -1,7 +1,10 @@
 import { parseItinerary, addDays } from './parser.js';
 import { CATEGORIES, toPaise, formatINR, total, totalsBy, settle, toCSV } from './money.js';
+import { parseRepo, listMarkdown, readMarkdown } from './github.js';
 
 const STORE = 'trip-ledger-v1';
+// Kept apart from trip data so the token never ends up in a backup.
+const GITHUB = 'trip-ledger-github';
 const $ = (sel, root = document) => root.querySelector(sel);
 
 // Text only ever reaches the page through textContent, so file contents cannot inject markup.
@@ -55,10 +58,70 @@ function niceDate(iso, opts = { weekday: 'short', day: 'numeric', month: 'short'
 async function importItinerary(file) {
   if (!file) return;
   if (file.size > 1_000_000) return alert('That file is over 1 MB. Choose the itinerary Markdown file.');
-  const markdown = await file.text();
-  const parsed = parseItinerary(markdown, { fileName: file.name });
+  importText(await file.text(), file.name);
+}
+
+function importText(markdown, fileName) {
   if (!markdown.trim()) return alert('That file is empty.');
-  reviewTrip(parsed, markdown);
+  reviewTrip(parseItinerary(markdown, { fileName }), markdown);
+}
+
+function githubSheet() {
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem(GITHUB)) || {}; } catch { /* start blank */ }
+
+  const sheet = $('#sheet');
+  const repo = h('input', { value: saved.repo || '', placeholder: 'owner/name', autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false' });
+  const token = h('input', { type: 'password', value: saved.token || '', autocomplete: 'off', placeholder: 'Only for private repos' });
+  const remember = h('input', { type: 'checkbox', checked: true });
+  const status = h('p', { class: 'muted', role: 'status' });
+  const files = h('ul', { class: 'card list' });
+  const submit = h('button', { type: 'submit', class: 'button' }, 'Find itineraries');
+
+  const attempt = async (message, work) => {
+    status.className = 'muted';
+    status.textContent = message;
+    submit.disabled = true;
+    try { await work(); } catch (err) { status.className = 'error'; status.textContent = err.message; }
+    submit.disabled = false;
+  };
+
+  const pick = (name, path, key) => attempt('Downloading…', async () => {
+    const markdown = await readMarkdown(name, path, key);
+    if (!markdown.trim()) throw new Error('That file is empty.');
+    sheet.close();
+    importText(markdown, path.split('/').pop());
+  });
+
+  const find = (e) => {
+    e.preventDefault();
+    files.replaceChildren();
+    const name = parseRepo(repo.value);
+    const key = token.value.trim();
+    if (!name) { status.className = 'error'; status.textContent = 'Enter the repo as owner/name, or paste its GitHub link.'; return; }
+    attempt('Looking…', async () => {
+      const paths = await listMarkdown(name, key);
+      localStorage.setItem(GITHUB, JSON.stringify({ repo: name, token: remember.checked ? key : '' }));
+      status.textContent = paths.length ? 'Choose your itinerary:' : 'No .md files in that repo yet.';
+      files.replaceChildren(...paths.map((p) => h('li', {}, h('button', { type: 'button', class: 'row', onclick: () => pick(name, p, key) }, p))));
+    });
+  };
+
+  sheet.replaceChildren(h('form', { novalidate: true, onsubmit: find },
+    h('div', { class: 'sheet-head' },
+      h('button', { type: 'button', class: 'link', onclick: () => sheet.close() }, 'Cancel'),
+      h('h2', {}, 'Import from GitHub'),
+      h('span', { class: 'spacer' })),
+    field('Repository', repo),
+    field('Access token', token),
+    h('label', { class: 'check' }, remember, 'Remember the token on this phone'),
+    h('p', { class: 'muted' }, 'For a private repo, make a fine-grained token at github.com/settings/personal-access-tokens with access to that repo only, and Contents set to Read-only.'),
+    submit, status, files,
+    saved.token && h('button', {
+      type: 'button', class: 'button danger',
+      onclick: () => { localStorage.removeItem(GITHUB); token.value = ''; status.textContent = 'Token removed from this phone.'; },
+    }, 'Forget saved token')));
+  sheet.showModal();
 }
 
 function reviewTrip(parsed, markdown) {
@@ -361,6 +424,7 @@ function tripView(t) {
       }, h('span', {}, x.name), h('small', {}, x.id === t.id ? 'Open' : niceDate(x.startDate))))))),
 
     mdPicker('Import another itinerary', 'button secondary'),
+    h('button', { class: 'button secondary', onclick: githubSheet }, 'Import from GitHub'),
     h('button', { class: 'button secondary', onclick: () => share('expenses.csv', toCSV(t.expenses), 'text/csv') }, 'Export expenses (CSV)'),
     h('button', { class: 'button secondary', onclick: () => share('trip-ledger-backup.json', JSON.stringify({ trips: state.trips }), 'application/json') }, 'Back up all trips'),
     filePicker('Restore a backup', '.json,application/json', restore, 'button secondary'),
@@ -397,6 +461,7 @@ function render() {
       h('h1', {}, 'Trip Ledger'),
       h('p', {}, 'Choose your itinerary Markdown file to create a trip. Everything stays on this phone.'),
       mdPicker('Import itinerary', 'button'),
+      h('button', { class: 'button secondary', onclick: githubSheet }, 'Import from GitHub'),
       filePicker('Restore a backup', '.json,application/json', restore, 'button secondary')));
     return;
   }
