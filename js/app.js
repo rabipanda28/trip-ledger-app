@@ -1,7 +1,7 @@
 import { parseItinerary, addDays } from './parser.js';
 import { CATEGORIES, toPaise, formatINR, total, totalsBy, settle, toCSV } from './money.js';
 import { parseRepo, listMarkdown, readMarkdown } from './github.js';
-import { findTrips, combineTrip } from './trip.js';
+import { findTrips, combineTrip, updateTrip } from './trip.js';
 
 const STORE = 'trip-ledger-v1';
 // Kept apart from trip data so the token never ends up in a backup.
@@ -62,9 +62,9 @@ async function importItinerary(file) {
   importText(await file.text(), file.name);
 }
 
-function importText(markdown, fileName) {
+function importText(markdown, fileName, source) {
   if (!markdown.trim()) return alert('That file is empty.');
-  reviewTrip(parseItinerary(markdown, { fileName }), markdown);
+  offerImport(parseItinerary(markdown, { fileName }), markdown, undefined, source);
 }
 
 function githubSheet() {
@@ -91,14 +91,14 @@ function githubSheet() {
     const markdown = await readMarkdown(name, path, key);
     if (!markdown.trim()) throw new Error('That file is empty.');
     sheet.close();
-    importText(markdown, path.split('/').pop());
+    importText(markdown, path.split('/').pop(), `${name}/${path}`);
   });
 
   const pickTrip = (name, found, key) => attempt('Downloading…', async () => {
     const docs = await Promise.all(found.files.map(async (path) => ({ path, text: await readMarkdown(name, path, key) })));
     const parsed = combineTrip(docs, found.name);
     sheet.close();
-    reviewTrip(parsed, docs[0].text, docs.map((d) => ({ name: d.path.split('/').pop(), text: d.text })));
+    offerImport(parsed, docs[0].text, docs.map((d) => ({ name: d.path.split('/').pop(), text: d.text })), `${name}/${found.files[0]}`);
   });
 
   const choice = (label, note, onclick) => h('li', {}, h('button', { type: 'button', class: 'row', onclick },
@@ -148,7 +148,26 @@ function githubSheet() {
   sheet.showModal();
 }
 
-function reviewTrip(parsed, markdown, docs) {
+// source says where the plan came from, so a later import can find the same trip.
+function offerImport(parsed, markdown, docs, source) {
+  const existing = (source && state.trips.find((t) => t.source === source))
+    || state.trips.find((t) => (!source || !t.source) && t.name === parsed.title);
+  if (!existing || !parsed.days.length) return reviewTrip(parsed, markdown, docs, source);
+
+  const count = existing.expenses.length;
+  openSheet('Update trip', [
+    h('p', {}, `“${existing.name}” is already on this phone. Update its plan?`),
+    h('p', { class: 'muted' }, `Your ${count} expense${count === 1 ? '' : 's'}, travellers, budget and ticked items are kept. The new plan has ${parsed.days.length} days.`),
+  ], 'Update', () => {
+    state.trips[state.trips.indexOf(existing)] = updateTrip(existing, parsed, { markdown, docs, source }, uid);
+    state.currentId = existing.id;
+    tab = 'plan';
+    openDay = null;
+    save();
+  }, h('button', { type: 'button', class: 'button secondary', onclick: () => reviewTrip(parsed, markdown, docs, source) }, 'Create a separate trip instead'));
+}
+
+function reviewTrip(parsed, markdown, docs, source) {
   const name = h('input', { id: 'f-name', value: parsed.title, required: true });
   const start = h('input', { id: 'f-start', type: 'date', value: parsed.startDate || todayISO(), required: true });
   const end = h('input', { id: 'f-end', type: 'date', value: parsed.endDate || parsed.startDate || todayISO(), required: true });
@@ -173,7 +192,7 @@ function reviewTrip(parsed, markdown, docs) {
       startDate: start.value, endDate: end.value,
       travellers: travellers.length ? travellers : ['Me'],
       budget: toPaise(budget.value) || 0,
-      stayEstimate: parsed.stayEstimate, days, markdown, docs,
+      stayEstimate: parsed.stayEstimate, days, markdown, docs, source,
       checklist: parsed.checklist.map((c) => ({ ...c, id: uid() })),
       expenses: [],
     };
@@ -220,7 +239,7 @@ function openSheet(title, body, submitLabel, onSubmit, extra) {
       h('h2', {}, title),
       h('button', { type: 'submit', class: 'link strong' }, submitLabel)),
     error, body, extra));
-  sheet.showModal();
+  if (!sheet.open) sheet.showModal();
 }
 
 /* ---------- expenses ---------- */

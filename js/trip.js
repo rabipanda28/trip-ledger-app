@@ -1,6 +1,6 @@
 // Understands a "one folder per trip" repo: trips/<name>/itinerary.md with bookings.md,
 // stays.md, logistics.md and README.md beside it.
-import { parseItinerary } from './parser.js';
+import { parseItinerary, addDays } from './parser.js';
 
 const FOLDER_FILES = ['itinerary.md', 'bookings.md', 'stays.md', 'logistics.md', 'decisions.md', 'README.md'];
 const fileName = (path) => path.slice(path.lastIndexOf('/') + 1);
@@ -61,4 +61,40 @@ export function combineTrip(docs, folderName) {
   // Only some nights have a price before everything is booked, so a total would mislead.
   trip.stayEstimate = 0;
   return trip;
+}
+
+// The checklist as it came from a stored trip's own files, before any edits on the phone.
+function importedItems(trip) {
+  const parsed = trip.docs
+    ? combineTrip(trip.docs.map((d) => ({ path: d.name, text: d.text })), trip.name)
+    : parseItinerary(trip.markdown || '');
+  return parsed.checklist.map((c) => c.text);
+}
+
+// A newer plan for a trip already on the phone. Expenses, travellers, budget and name stay.
+export function updateTrip(trip, parsed, { markdown, docs, source }, newId) {
+  const before = new Set(importedItems(trip));
+  const current = new Map(trip.checklist.map((c) => [c.text, c]));
+  const incoming = parsed.checklist
+    // Something removed on the phone stays removed.
+    .filter((c) => current.has(c.text) || !before.has(c.text))
+    .map((c) => {
+      const old = current.get(c.text);
+      return { id: old?.id || newId(), text: c.text, done: c.done || Boolean(old?.done) };
+    });
+  const fresh = new Set(parsed.checklist.map((c) => c.text));
+  const ownItems = trip.checklist.filter((c) => !before.has(c.text) && !fresh.has(c.text));
+
+  const startDate = parsed.startDate || trip.startDate;
+  return {
+    ...trip,
+    startDate,
+    endDate: parsed.endDate || trip.endDate,
+    days: parsed.days.map((d) => ({ ...d, date: d.date || addDays(startDate, (d.number || 1) - 1) })),
+    checklist: [...incoming, ...ownItems],
+    stayEstimate: parsed.stayEstimate,
+    markdown,
+    docs,
+    source,
+  };
 }
