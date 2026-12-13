@@ -135,7 +135,7 @@ export function parseItinerary(markdown, { fileName = 'Trip', today = new Date()
       const level = h[1].length;
       const text = plain(h[2]);
       if (level <= inChecklist) inChecklist = 0;
-      if (/\b(to[- ]?book|to[- ]?do|checklist|pack(ing)?|before (we|you) (go|leave))\b/i.test(text)) inChecklist = level;
+      if (/\b(to[- ]?book|to[- ]?do|checklist|pack(ing)?|before (we|you) (go|leave)|to check|open questions)\b/i.test(text)) inChecklist = level;
 
       const dates = findDates(text);
       const num = text.match(/^day\s*(\d+)\b/i);

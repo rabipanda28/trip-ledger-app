@@ -1,6 +1,7 @@
 import { parseItinerary, addDays } from './parser.js';
 import { CATEGORIES, toPaise, formatINR, total, totalsBy, settle, toCSV } from './money.js';
 import { parseRepo, listMarkdown, readMarkdown } from './github.js';
+import { findTrips, combineTrip } from './trip.js';
 
 const STORE = 'trip-ledger-v1';
 // Kept apart from trip data so the token never ends up in a backup.
@@ -93,6 +94,30 @@ function githubSheet() {
     importText(markdown, path.split('/').pop());
   });
 
+  const pickTrip = (name, found, key) => attempt('Downloading…', async () => {
+    const docs = await Promise.all(found.files.map(async (path) => ({ path, text: await readMarkdown(name, path, key) })));
+    const parsed = combineTrip(docs, found.name);
+    sheet.close();
+    reviewTrip(parsed, docs[0].text, docs.map((d) => ({ name: d.path.split('/').pop(), text: d.text })));
+  });
+
+  const choice = (label, note, onclick) => h('li', {}, h('button', { type: 'button', class: 'row', onclick },
+    h('span', {}, label), note && h('small', {}, note)));
+
+  const showFiles = (name, paths, key) => {
+    status.textContent = paths.length ? 'Choose your itinerary:' : 'No .md files in that repo yet.';
+    files.replaceChildren(...paths.map((p) => choice(p, '', () => pick(name, p, key))));
+  };
+
+  const showTrips = (name, paths, key) => {
+    const trips = findTrips(paths);
+    if (!trips.length) return showFiles(name, paths, key);
+    status.textContent = 'Choose your trip:';
+    files.replaceChildren(
+      ...trips.map((t) => choice(t.name, `${t.files.length} files`, () => pickTrip(name, t, key))),
+      choice('Pick a single file instead', '', () => showFiles(name, paths, key)));
+  };
+
   const find = (e) => {
     e.preventDefault();
     files.replaceChildren();
@@ -102,8 +127,7 @@ function githubSheet() {
     attempt('Looking…', async () => {
       const paths = await listMarkdown(name, key);
       localStorage.setItem(GITHUB, JSON.stringify({ repo: name, token: remember.checked ? key : '' }));
-      status.textContent = paths.length ? 'Choose your itinerary:' : 'No .md files in that repo yet.';
-      files.replaceChildren(...paths.map((p) => h('li', {}, h('button', { type: 'button', class: 'row', onclick: () => pick(name, p, key) }, p))));
+      showTrips(name, paths, key);
     });
   };
 
@@ -124,7 +148,7 @@ function githubSheet() {
   sheet.showModal();
 }
 
-function reviewTrip(parsed, markdown) {
+function reviewTrip(parsed, markdown, docs) {
   const name = h('input', { id: 'f-name', value: parsed.title, required: true });
   const start = h('input', { id: 'f-start', type: 'date', value: parsed.startDate || todayISO(), required: true });
   const end = h('input', { id: 'f-end', type: 'date', value: parsed.endDate || parsed.startDate || todayISO(), required: true });
@@ -149,7 +173,7 @@ function reviewTrip(parsed, markdown) {
       startDate: start.value, endDate: end.value,
       travellers: travellers.length ? travellers : ['Me'],
       budget: toPaise(budget.value) || 0,
-      stayEstimate: parsed.stayEstimate, days, markdown,
+      stayEstimate: parsed.stayEstimate, days, markdown, docs,
       checklist: parsed.checklist.map((c) => ({ ...c, id: uid() })),
       expenses: [],
     };
@@ -278,7 +302,8 @@ function planView(t) {
       return details;
     }),
     !t.days.length && h('p', { class: 'muted' }, 'No days were recognised in this file.'),
-    h('details', { class: 'card' }, h('summary', {}, h('strong', {}, 'Full itinerary file')), h('pre', {}, t.markdown)),
+    (t.docs || [{ name: 'Full itinerary file', text: t.markdown }]).map((doc) =>
+      h('details', { class: 'card' }, h('summary', {}, h('strong', {}, doc.name)), h('pre', {}, doc.text))),
   ];
 }
 
