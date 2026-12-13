@@ -98,3 +98,26 @@ export function updateTrip(trip, parsed, { markdown, docs, source }, newId) {
     source,
   };
 }
+
+// A trip's source is "owner/repo/path/to/file.md".
+export function splitSource(source) {
+  const [owner, name, ...rest] = String(source || '').split('/');
+  return owner && name && rest.length ? { repo: `${owner}/${name}`, path: rest.join('/') } : null;
+}
+
+// Fetches the latest version of the plan a trip was imported from.
+export async function fetchSource(trip, token, { listMarkdown, readMarkdown }) {
+  const { repo, path } = splitSource(trip.source);
+  if (!trip.docs) {
+    const markdown = await readMarkdown(repo, path, token);
+    return { parsed: parseItinerary(markdown, { fileName: path.split('/').pop() }), markdown };
+  }
+  const found = findTrips(await listMarkdown(repo, token)).find((t) => t.files[0] === path);
+  if (!found) throw new Error(`${path} is no longer in ${repo}.`);
+  const docs = await Promise.all(found.files.map(async (p) => ({ path: p, text: await readMarkdown(repo, p, token) })));
+  return {
+    parsed: combineTrip(docs, found.name),
+    markdown: docs[0].text,
+    docs: docs.map((d) => ({ name: d.path.split('/').pop(), text: d.text })),
+  };
+}

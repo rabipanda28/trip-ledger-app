@@ -100,6 +100,7 @@ fieldset { border: 0; padding: 0; margin: 0 0 12px; }
 .empty { display: flex; flex-direction: column; gap: 12px; padding-top: 18vh; text-align: center; }
 
 /* ---------- travel look ---------- */
+.notice { background: var(--good-bg); color: var(--good); padding: 10px 14px; border-radius: 14px; font-weight: 600; margin: 0; }
 body { font-family: ui-rounded, -apple-system, system-ui, sans-serif; }
 .banner { position: relative; overflow: hidden; margin: 12px 0 14px; padding: 18px 18px 16px; border-radius: 22px; color: #fff;
   background: linear-gradient(135deg, #0b5d6b 0%, #1d4e89 55%, #6b3fa0 100%); box-shadow: 0 8px 22px rgb(29 78 137 / 0.28); }

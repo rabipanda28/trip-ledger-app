@@ -1,7 +1,7 @@
 import { parseItinerary, addDays } from './parser.js';
 import { CATEGORIES, toPaise, formatINR, total, totalsBy, settle, toCSV } from './money.js';
 import { parseRepo, listMarkdown, readMarkdown } from './github.js';
-import { findTrips, combineTrip, updateTrip } from './trip.js';
+import { findTrips, combineTrip, updateTrip, splitSource, fetchSource } from './trip.js';
 import { CATEGORY_ICONS, dayIcon, detailIcon, dietChip, bookingChip, countdown } from './flair.js';
 
 const STORE = 'trip-ledger-v1';
@@ -68,12 +68,48 @@ function importText(markdown, fileName, source) {
   offerImport(parseItinerary(markdown, { fileName }), markdown, undefined, source);
 }
 
-function githubSheet() {
-  let saved = {};
-  try { saved = JSON.parse(localStorage.getItem(GITHUB)) || {}; } catch { /* start blank */ }
+function savedGithub() {
+  try { return JSON.parse(localStorage.getItem(GITHUB)) || {}; } catch { return {}; }
+}
+
+let notice = '';
+let refreshing = false;
+
+async function refreshTrip(id) {
+  const t = state.trips.find((x) => x.id === id);
+  if (!t || refreshing) return;
+  refreshing = true;
+  notice = '';
+  render();
+  try {
+    const latest = await fetchSource(t, savedGithub().token || '', { listMarkdown, readMarkdown });
+    if (!latest.parsed.days.length) throw new Error('The file in the repo has no dated days, so your plan was left as it was.');
+    // Look the trip up again: it may have changed, or gone, while downloading.
+    const at = state.trips.findIndex((x) => x.id === id);
+    if (at < 0) return;
+    state.trips[at] = updateTrip(state.trips[at], latest.parsed, { markdown: latest.markdown, docs: latest.docs, source: t.source }, uid);
+    notice = '✓ Plan updated from GitHub. Your expenses are unchanged.';
+    openDay = null;
+    save();
+  } catch (err) {
+    alert(err.message);
+    // A missing or expired token is fixed on the import screen.
+    if (/token/i.test(err.message)) githubSheet(splitSource(t.source).repo);
+  } finally {
+    refreshing = false;
+    render();
+  }
+}
+
+const refreshButton = (t) => splitSource(t.source) && h('button', {
+  class: 'button secondary', disabled: refreshing, onclick: () => refreshTrip(t.id),
+}, refreshing ? 'Updating…' : '🔄 Update plan from GitHub');
+
+function githubSheet(presetRepo) {
+  const saved = savedGithub();
 
   const sheet = $('#sheet');
-  const repo = h('input', { value: saved.repo || '', placeholder: 'owner/name', autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false' });
+  const repo = h('input', { value: (typeof presetRepo === 'string' && presetRepo) || saved.repo || '', placeholder: 'owner/name', autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false' });
   const token = h('input', { type: 'password', value: saved.token || '', autocomplete: 'off', placeholder: 'Only for private repos' });
   const remember = h('input', { type: 'checkbox', checked: true });
   const status = h('p', { class: 'muted', role: 'status' });
@@ -312,6 +348,8 @@ function planView(t) {
   const today = todayISO();
   if (openDay === null) openDay = t.days.find((d) => d.date === today)?.date || t.days[0]?.date || '';
   return [
+    notice && h('p', { class: 'notice', role: 'status' }, notice),
+    refreshButton(t),
     t.days.map((day, index) => {
       const spent = total(t.expenses.filter((e) => e.date === day.date));
       const shown = day.details.filter((d) => d.text !== day.title);
@@ -479,9 +517,10 @@ function tripView(t) {
     state.trips.length > 1 && h('section', {}, h('h3', {}, 'Your trips'),
       h('ul', { class: 'card list' }, state.trips.map((x) => h('li', {}, h('button', {
         class: 'row', 'aria-current': x.id === t.id ? 'true' : false,
-        onclick: () => { state.currentId = x.id; openDay = null; tab = 'plan'; save(); render(); },
+        onclick: () => { state.currentId = x.id; openDay = null; tab = 'plan'; notice = ''; save(); render(); },
       }, h('span', {}, x.name), h('small', {}, x.id === t.id ? 'Open' : niceDate(x.startDate))))))),
 
+    refreshButton(t),
     mdPicker('Import another itinerary', 'button secondary'),
     h('button', { class: 'button secondary', onclick: githubSheet }, 'Import from GitHub'),
     h('button', { class: 'button secondary', onclick: () => share('expenses.csv', toCSV(t.expenses), 'text/csv') }, 'Export expenses (CSV)'),
@@ -538,7 +577,7 @@ function render() {
   $('#main').replaceChildren(h('h2', { class: 'visually-hidden' }, label), ...[view(t)].flat(Infinity).filter(Boolean));
   nav.replaceChildren(...TABS.map(([id, text, , icon]) => h('button', {
     'aria-current': id === tab ? 'page' : false,
-    onclick: () => { tab = id; render(); window.scrollTo(0, 0); },
+    onclick: () => { tab = id; notice = ''; render(); window.scrollTo(0, 0); },
   }, h('span', { class: 'tab-icon', 'aria-hidden': 'true' }, icon), text)));
 }
 
