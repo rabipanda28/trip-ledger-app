@@ -1,10 +1,10 @@
 // Keeps the app working with no signal. Network first, so updates arrive when online.
-const CACHE = 'trip-ledger-3';
+const CACHE = 'trip-ledger-4';
 const FILES = ['./', 'index.html', 'styles.css', 'manifest.webmanifest', 'js/app.js', 'js/parser.js', 'js/money.js', 'js/github.js',
   'icons/icon-180.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (e) => {
@@ -17,7 +17,8 @@ self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET' || new URL(e.request.url).origin !== location.origin) return;
   e.respondWith(
     Promise.race([
-      fetch(e.request),
+      // Revalidate, so a new release is not hidden by the browser's own cache.
+      fetch(e.request.url, { cache: 'no-cache' }),
       // Weak highway signal can hang a request, so fall back to the cache after 3 seconds.
       new Promise((_, reject) => setTimeout(reject, 3000)),
     ]).then((res) => {
